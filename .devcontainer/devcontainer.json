@@ -45,14 +45,19 @@
         "--add-host=host.docker.internal:host-gateway",
         "--env-file=${localWorkspaceFolder}/.env"
     ],
+    // Runs on the host before the container is created: the gh mount below needs its source dir.
+    "initializeCommand": "mkdir -p \"${localEnv:HOME}/.config/gh\"",
     // ~/.claude.json is deliberately not bind-mounted: Claude Code replaces it atomically
     // (new inode), which leaves a single-file bind mount dangling and the container fails
     // to restart. Instead, CLAUDE_CONFIG_DIR makes the container keep its own .claude.json
     // inside the mounted ~/.claude dir; credentials there are still shared with the host.
     "mounts": [
-        "source=${localEnv:HOME}/.claude,target=/home/vscode/.claude,type=bind"
+        "source=${localEnv:HOME}/.claude,target=/home/vscode/.claude,type=bind",
+        // the host's gh login, so it survives rebuilds (initializeCommand creates the dir)
+        "source=${localEnv:HOME}/.config/gh,target=/home/vscode/.gh-config,type=bind"
     ],
     "containerEnv": {
-        "CLAUDE_CONFIG_DIR": "/home/vscode/.claude"
+        "CLAUDE_CONFIG_DIR": "/home/vscode/.claude",
+        "GH_CONFIG_DIR": "/home/vscode/.gh-config"
     }
 }

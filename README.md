@@ -417,7 +417,13 @@ Compatibility details:
   `fitnesse_get_test_history` accepts them with `format='html'` only.
 - **`stoptest` `id`**: FitNesse reports it in the `X-FitNesse-Test-Id` header of
   a running test, but `fitnesse_run_test`/`fitnesse_run_suite` return only when
-  the run has ended, so stop running tests with `fitnesse_stop_test()` (all).
+  the run has ended. With the netcare fork `fitnesse_running_tests` lists the
+  running runs with their ids; otherwise stop them with `fitnesse_stop_test()` (all).
+- **Symbolic links in search** (netcare fork): the server setting
+  `Search.includeSymLinks=false` makes search skip the pages behind symbolic links.
+  `include_symlinks=true` on `fitnesse_search`/`fitnesse_search_properties` sends
+  `includeSymLinks=true` and finds a page under every path that reaches it; such
+  matches have `via_symlink: true`. FitNesse versions without the option ignore it.
 - **Not exposed** (browser forms without data of their own): `account`,
   `deleteConfirmation`, `renameConfirmation`, the `edit` inputs
   `redirectToReferer`/`redirectAction`, and the UI-internal `lazyPageTree`
@@ -467,6 +473,7 @@ Compatibility details:
 | `fitnesse_run_test` | `test` — `format` xml/junit/text, nohistory | execute |
 | `fitnesse_run_suite` | `suite` — tag filters, firstTest, partitions, `format` xml/junit/text, debug, nochunk | execute |
 | `fitnesse_get_suite_overview` | `overview` — latest result per test page: `summary`, `pages` (`page`, `outcome`, `result_date`), `failed_pages`; `raw=true` for the HTML | read |
+| `fitnesse_running_tests` | `runningTests` — running test and suite runs (`id`, `path`, `type`), or with `id` whether one still runs _(netcare fork)_ | read |
 | `fitnesse_partition_preview` | `partition` — TSV or HTML _(needs `complete`)_ | read |
 | `fitnesse_get_instruction` | `instruction` — Slim instructions _(needs `complete`)_ | read |
 | `fitnesse_stop_test` | `stoptest` | control |
@@ -488,8 +495,8 @@ Compatibility details:
 
 | Tool | Responder |
 |---|---|
-| `fitnesse_search` | `search` — title/content, method search, `searchScope`; result parsed to `matches` — read |
-| `fitnesse_search_properties` | `searchProperties` — page types, tags, actions, security, SetUp/TearDown, skipped, `searchScope` — read _(needs `complete`)_ |
+| `fitnesse_search` | `search` — title/content, method search, `searchScope`, `includeSymLinks`; result parsed to `matches` (with `via_symlink`) — read |
+| `fitnesse_search_properties` | `searchProperties` — page types, tags, actions, security, SetUp/TearDown, skipped, `searchScope`, `includeSymLinks` — read _(needs `complete`)_ |
 | `fitnesse_get_search_form` | `searchForm` — read _(needs `complete`)_ |
 | `fitnesse_where_used` | `whereUsed` — read _(needs `complete`)_ |
 

@@ -79,7 +79,7 @@ def clean_env():
 async def test_tool_count_full(clean_env):
     async with Client(my_server.mcp) as c:
         tools = await c.list_tools()
-    assert len(tools) == 19
+    assert len(tools) == 20
     assert "fitnesse_search" in {t.name for t in tools}
 
 
@@ -560,7 +560,7 @@ def _modes_of(tool) -> set[str]:
 async def test_every_tool_needs_exactly_one_mode(toolsets_env):
     await toolsets_env("all,debug,complete")
     tools = await my_server.mcp.list_tools()
-    assert len(tools) == 61
+    assert len(tools) == 62
     assert {t.name: _modes_of(t) for t in tools if len(_modes_of(t)) != 1} == {}
     debug = {t.name: _modes_of(t).pop() for t in tools if "debug" in t.tags}
     assert debug == {
@@ -618,13 +618,13 @@ async def test_toolsets_examples(toolsets_env):
 async def test_toolsets_default_all_and_spelling(toolsets_env):
     default = await toolsets_env("read,write,test,debug")
     assert default == await toolsets_env(" Read , WRITE,test,DEBUG ")
-    assert len(default) == 40  # 61 minus the 21 complete tools
+    assert len(default) == 41  # 62 minus the 21 complete tools
     assert await toolsets_env("all,debug") == default  # all leaves the areas out
     assert await toolsets_env("read,all,debug") == default
-    assert len(await toolsets_env("all")) == 27  # minus 21 complete and 13 debug tools
-    assert len(await toolsets_env("all,debug,complete")) == 61
-    assert len(await toolsets_env("read,write,test,debug,complete")) == 61
-    assert len(await toolsets_env("read,write,test,complete")) == 48  # minus 13 debug tools
+    assert len(await toolsets_env("all")) == 28  # minus 21 complete and 13 debug tools
+    assert len(await toolsets_env("all,debug,complete")) == 62
+    assert len(await toolsets_env("read,write,test,debug,complete")) == 62
+    assert len(await toolsets_env("read,write,test,complete")) == 49  # minus 13 debug tools
 
 
 @pytest.mark.parametrize("value", [None, "", "  "])
@@ -701,7 +701,7 @@ async def test_complete_toolset_exposed_when_flagged(clean_env):
     assert "fitnesse_publish" in names
     assert {"fitnesse_get_rss", "fitnesse_import_pages", "fitnesse_import_and_view",
             "fitnesse_manage_symlink", "fitnesse_purge_history"} <= names
-    assert len(tools) == 40
+    assert len(tools) == 41
 
 
 @pytest.mark.asyncio
@@ -718,7 +718,7 @@ async def test_files_root_adds_files_tools(files_env):
         "fitnesse_rename_file",
         "fitnesse_create_dir",
     } <= names
-    assert len(tools) == 46
+    assert len(tools) == 47
 
 
 # ---------------------------------------------------------------------------
@@ -1418,7 +1418,7 @@ async def test_descriptions_stay_short(toolsets_env):
     await toolsets_env("all,debug,complete")
     tools = await my_server.mcp.list_tools()
     assert {t.name: len(t.description) for t in tools if len(t.description) > 1700} == {}
-    assert sum(len(t.description) for t in tools) < 23000
+    assert sum(len(t.description) for t in tools) < 23100  # +100 for fitnesse_running_tests
     assert len(my_server.mcp.instructions) < 3300
 
 
@@ -1729,3 +1729,90 @@ def test_auth_headers_mode_refuses_stdio(auth_env, monkeypatch, mode):
     with patch.object(my_server.mcp, "run") as run, pytest.raises(SystemExit, match="HTTP transport"):
         my_server.main()
     run.assert_not_called()
+
+
+_SEARCH_HTML_SYMLINKS = (
+    '<table id="searchResultsTable"><thead><tr><th>Type</th><th>Page</th><th>Tags</th>'
+    '<th>Via SymLink</th><th>LastModified</th></tr></thead><tbody>\n'
+    '<tr>\n<td><a href="R.Execute.Dev.Tests.T?test">Test</a></td>\n'
+    '<td><a href="R.Execute.Dev.Tests.T">R.Execute.<span class="symlink" title="symbolic link">Dev</span>.'
+    '<span class="symlink" title="symbolic link">Tests</span>.T</a></td>\n'
+    '<td style="text-align: right;"><label>LI,WIP</label></td>\n<td>yes</td>\n<td>Tue Dec 15 11:18:02 CET 2026\n</td>\n</tr>\n'
+    '<tr>\n<td><a href="R.Definitions.Tests.T?test">Test</a></td>\n<td><a href="R.Definitions.Tests.T">R.Definitions.Tests.T</a></td>\n'
+    '<td style="text-align: right;"></td>\n<td>no</td>\n<td>Mon Dec 14 10:00:00 CET 2026</td>\n</tr>\n'
+    '</tbody></table>'
+)
+
+
+def test_search_matches_with_symlink_column():
+    out = my_server._search_matches({"ok": True, "status": 200, "body": _SEARCH_HTML_SYMLINKS})
+    assert out["count"] == 2
+    linked, physical = out["matches"]
+    # the path comes from the link, not from the marked-up text
+    assert linked == {"page": "R.Execute.Dev.Tests.T", "type": "Test", "tags": "LI,WIP",
+                      "via_symlink": True, "last_modified": "Tue Dec 15 11:18:02 CET 2026"}
+    assert physical["page"] == "R.Definitions.Tests.T" and "via_symlink" not in physical
+    assert physical["last_modified"] == "Mon Dec 14 10:00:00 CET 2026"
+
+
+def test_search_matches_without_symlink_column_keep_last_modified():
+    out = my_server._search_matches({"ok": True, "status": 200, "body": _SEARCH_HTML})
+    assert out["matches"][0]["last_modified"] == "2026-01-02" and out["matches"][0]["tags"] == "x, y"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value,expected", [(True, "includeSymLinks=true"), (False, "includeSymLinks=false")])
+async def test_search_include_symlinks(value, expected):
+    q = await _query("fitnesse_search", {"search_string": "x", "search_type": "title", "include_symlinks": value})
+    assert expected in q
+
+
+@pytest.mark.asyncio
+async def test_search_leaves_symlinks_to_the_server_by_default():
+    q = await _query("fitnesse_search", {"search_string": "x"})
+    assert not any(item.startswith("includeSymLinks") for item in q)
+
+
+@pytest.mark.asyncio
+async def test_search_properties_include_symlinks(complete_env):
+    q = await _query("fitnesse_search_properties", {"page_path": "A", "include_symlinks": True})
+    assert "includeSymLinks=true" in q
+
+
+def _answer(body: bytes, content_type: str = "application/json"):
+    calls: list[str] = []
+
+    def fake(req, timeout=None):
+        calls.append(req.full_url)
+        return _FakeResponse(body, content_type)
+
+    return calls, patch("urllib.request.urlopen", side_effect=fake)
+
+
+@pytest.mark.asyncio
+async def test_running_tests_lists_the_runs():
+    body = b'{"running":[{"id":"55","path":"A.Suite","type":"suite"}]}'
+    calls, p = _answer(body)
+    with p:
+        async with Client(my_server.mcp) as c:
+            res = await c.call_tool("fitnesse_running_tests", {})
+    assert "responder=runningTests" in calls[0] and "id=" not in calls[0]
+    assert res.structured_content["body"]["running"][0]["id"] == "55"
+
+
+@pytest.mark.asyncio
+async def test_running_tests_for_one_id():
+    calls, p = _answer(b'{"running":false,"id":"9"}')
+    with p:
+        async with Client(my_server.mcp) as c:
+            res = await c.call_tool("fitnesse_running_tests", {"test_process_id": "9"})
+    assert "id=9" in calls[0] and res.structured_content["body"]["running"] is False
+
+
+@pytest.mark.asyncio
+async def test_running_tests_on_an_older_fork_says_so():
+    calls, p = _answer(b"<html>FrontPage</html>", "text/html")
+    with p:
+        async with Client(my_server.mcp) as c:
+            with pytest.raises(ToolError, match="no runningTests responder"):
+                await c.call_tool("fitnesse_running_tests", {})

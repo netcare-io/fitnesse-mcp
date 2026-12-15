@@ -746,6 +746,22 @@ if COMPLETE_TOOLSET:
         )
 
 
+IncludeSymLinks = Annotated[
+    bool | None,
+    Field(description=(
+        "true: also search the pages behind symbolic links, so a page turns up under every path that "
+        "reaches it (e.g. an execute tree linking to the test definitions; those matches have "
+        "via_symlink=true). Slow on big trees: start at a page deep inside the linked tree, not root. "
+        "false: skip them. null: the server's setting (Search.includeSymLinks)."
+    )),
+]
+
+
+def _include_symlinks(params: dict, include_symlinks: bool | None) -> None:
+    if include_symlinks is not None:
+        params["includeSymLinks"] = "true" if include_symlinks else "false"
+
+
 if COMPLETE_TOOLSET:
 
     @mcp.tool(
@@ -782,6 +798,7 @@ if COMPLETE_TOOLSET:
             str | None,
             Field(description="Ancestor page to search below, or 'root' for the whole wiki."),
         ] = None,
+        include_symlinks: IncludeSymLinks = None,
         timeout_seconds: float = _make_timeout(60.0),
     ) -> dict:
         """Search by properties via responder=searchProperties."""
@@ -799,6 +816,7 @@ if COMPLETE_TOOLSET:
             params["Prune"] = None
         if search_scope:
             params["searchScope"] = search_scope
+        _include_symlinks(params, include_symlinks)
         return _search_matches(_request("GET", page_path, params=params, timeout_seconds=timeout_seconds))
 
 if os.getenv("FITNESSE_FILES_ROOT"):
@@ -1848,6 +1866,7 @@ def fitnesse_search(
         str | None,
         Field(description="Ancestor page to search below, or 'root' for the whole wiki. Default: page_path."),
     ] = None,
+    include_symlinks: IncludeSymLinks = None,
     timeout_seconds: float = _make_timeout(120.0),
 ) -> dict:
     """Search pages with responder=search, results parsed from its HTML."""
@@ -1862,12 +1881,17 @@ def fitnesse_search(
     }
     if search_scope:
         params["searchScope"] = search_scope
+    _include_symlinks(params, include_symlinks)
     result = _request("GET", page_path, params=params, timeout_seconds=timeout_seconds)
     return _search_matches(result)
 
 
 _SEARCH_TABLE = re.compile(r'<table id="searchResultsTable".*?<tbody>(.*?)</tbody>', re.S)
-_SEARCH_ROW = re.compile(r"<tr>\s*<td>(.*?)</td>\s*<td>(.*?)</td>\s*<td[^>]*>(.*?)</td>\s*<td>(.*?)</td>", re.S)
+_SEARCH_ROW = re.compile(r"<tr[^>]*>(.*?)</tr>", re.S)
+_SEARCH_CELL = re.compile(r"<td[^>]*>(.*?)</td>", re.S)
+_SEARCH_HREF = re.compile(r'href="([^"?#]+)')
+# FitNesse forks with the includeSymLinks option add a "Via SymLink" column before LastModified
+_SEARCH_COLUMNS = {4: ("type", "page", "tags", "last_modified"), 5: ("type", "page", "tags", "via_symlink", "last_modified")}
 _SEARCH_FEEDBACK = re.compile(r"getElementById\(\"feedback\"\)\.innerHTML = '([^']*)'")
 _JAVA_EXCEPTION = re.compile(r"^\s*((?:[a-z]\w*\.)+\w*(?:Exception|Error)\b[^\n<]*)", re.M)
 _MAX_MATCHES = 200
@@ -1895,9 +1919,17 @@ def _search_matches(result: dict) -> dict:
             result["note"] = "No result table in FitNesse's answer."
         return result
     matches = []
-    for kind, page, tags, modified in _SEARCH_ROW.findall(table.group(1)):
-        match = {"page": _plain_text(page), "type": _plain_text(kind) or None,
-                 "tags": _plain_text(tags) or None, "last_modified": _plain_text(modified) or None}
+    for row in _SEARCH_ROW.findall(table.group(1)):
+        cells = _SEARCH_CELL.findall(row)
+        columns = _SEARCH_COLUMNS.get(len(cells))
+        if not columns:
+            continue
+        match = {name: _plain_text(cell) for name, cell in zip(columns, cells)}
+        # the page path: the link target, since symbolic links in the shown path are marked up
+        href = _SEARCH_HREF.search(cells[1])
+        if href:
+            match["page"] = parse.unquote(href.group(1))
+        match["via_symlink"] = match.get("via_symlink", "").lower() == "yes"
         matches.append({k: v for k, v in match.items() if v})
     feedback = _SEARCH_FEEDBACK.search(body)
     del result["body"]
@@ -1949,6 +1981,32 @@ if _env_flag("FITNESSE_ALLOW_SHUTDOWN"):
 
 
 @mcp.tool(
+    name="fitnesse_running_tests",
+    description=(
+        "Test and suite runs going on now, whoever started them: running (id, path, type)."
+    ),
+    tags={"fitnesse", "rest", "tests", "read"},
+    annotations={"readOnlyHint": True},
+)
+def fitnesse_running_tests(
+    test_process_id: Annotated[str | None, Field(description="Id of one run (fitnesse_stop_test takes it too): only whether it still runs. Omit to list all.")] = None,
+    timeout_seconds: float = _make_timeout(30.0),
+) -> dict:
+    """List running tests with responder=runningTests (netcare fork, PR #1628)."""
+    params: dict[str, str | None] = {"responder": "runningTests"}
+    if test_process_id:
+        params["id"] = test_process_id
+    result = _request("GET", "", params=params, timeout_seconds=timeout_seconds)
+    if result.get("ok") and not isinstance(result.get("body"), dict):
+        # an older fork or a plain FitNesse does not know the responder and shows the front page
+        raise ToolError(
+            "This FitNesse cannot list running tests (no runningTests responder; it needs a newer "
+            "netcare fork). fitnesse_stop_test without test_process_id still stops all runs."
+        )
+    return result
+
+
+@mcp.tool(
     name="fitnesse_stop_test",
     description=(
         'Stops running test and suite runs of this FitNesse, whoever started them: all of '
@@ -1958,7 +2016,7 @@ if _env_flag("FITNESSE_ALLOW_SHUTDOWN"):
     annotations={"destructiveHint": False, "idempotentHint": True},
 )
 def fitnesse_stop_test(
-    test_process_id: Annotated[str | None, Field(description="Id of one run, as in the stop link FitNesse shows while it runs. Omit to stop all.")] = None,
+    test_process_id: Annotated[str | None, Field(description="Id of one run, as in the stop link FitNesse shows while it runs or from fitnesse_running_tests. Omit to stop all.")] = None,
     timeout_seconds: float = _make_timeout(30.0),
 ) -> dict:
     """Stop tests with responder=stoptest for one process or all tests."""
